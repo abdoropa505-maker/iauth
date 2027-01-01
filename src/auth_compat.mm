@@ -531,8 +531,10 @@ void apply_gsa_identity_to_mreq(NSMutableURLRequest* mreq, NSDictionary* hdrs, c
   // the sign-in request carries no Cookie header of its own: without one, a session that accepted
   // the terms looks like a new one and is refused again. Pass on what this process already holds.
   NSString* reqHost = mreq.URL.host.lowercaseString;
+  NSString* reqPath = mreq.URL.path ?: @"";
   if (([reqHost isEqualToString:@"setup.icloud.com"] ||
        [reqHost isEqualToString:@"setup.icloud.com.cn"]) &&
+      [reqPath hasPrefix:@"/setup/"] &&
       [mreq valueForHTTPHeaderField:@"Cookie"] == nil) {
     NSArray<NSHTTPCookie*>* cookies =
         [[NSHTTPCookieStorage sharedHTTPCookieStorage] cookiesForURL:mreq.URL];
