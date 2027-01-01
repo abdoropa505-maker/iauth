@@ -4588,8 +4588,17 @@ static void dd_cache_sinf(uint64_t itemId, NSString* bid, NSData* sinf) {
   if (bid.length > 0) g_dd_sinf_by_bundle[bid] = [sinf copy];
   pthread_mutex_unlock(&g_dd_mu);
   if (itemId > 0) {
-    int fd = open(dd_sinf_path(itemId).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd >= 0) { (void)write(fd, sinf.bytes, sinf.length); close(fd); }
+    // The bootstrap's /tmp is world-writable, and this name is predictable: do not follow a symlink
+    // planted there, and do not write into anything but a regular file.
+    const std::string path = dd_sinf_path(itemId);
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+      struct stat st{};
+      if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        (void)write(fd, sinf.bytes, sinf.length);
+      }
+      close(fd);
+    }
   }
 }
 
@@ -4600,8 +4609,13 @@ static NSData* dd_load_sinf(uint64_t itemId, NSString* bid) {
   pthread_mutex_unlock(&g_dd_mu);
   if (found.length > 0) return found;
   if (itemId > 0) {
-    NSData* d = [NSData dataWithContentsOfFile:@(dd_sinf_path(itemId).c_str())];
-    if (d.length > 0) return d;
+    // lstat, so a symlink planted at this path is not followed for its content.
+    const std::string path = dd_sinf_path(itemId);
+    struct stat st{};
+    if (lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+      NSData* d = [NSData dataWithContentsOfFile:@(path.c_str())];
+      if (d.length > 0) return d;
+    }
   }
   return nil;
 }
