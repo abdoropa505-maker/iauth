@@ -47,8 +47,16 @@ static inline void idroid_daemon_setup(const char *name) {
   }
   char relative[96];
   snprintf(relative, sizeof(relative), "/tmp/%s-stderr.log", name);
-  const int fd = open(idroid_jbpath(relative), O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+  // Same reasoning as idroid_open_log(): a FIFO planted at this path must not block the daemon
+  // before it serves anything, and only a regular file may receive the redirect.
+  const int fd = open(idroid_jbpath(relative),
+                      O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0644);
   if (fd < 0) return;
+  struct stat log_st;
+  if (fstat(fd, &log_st) != 0 || !S_ISREG(log_st.st_mode)) {
+    close(fd);
+    return;
+  }
   dup2(fd, STDOUT_FILENO);
   dup2(fd, STDERR_FILENO);
   if (fd > STDERR_FILENO) close(fd);
