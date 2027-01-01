@@ -780,11 +780,11 @@ static int64_t g_last_reset_ms = 0;
 static uint32_t g_reset_run = 0;
 
 // setup.icloud.com answers an account that has not accepted the iCloud terms with HTTP 409 and
-// ErrorID MOBILEME_TERMS_OF_SERVICE_UPDATE. The alert that follows says only
-// ICLOUD_UNSUPPORTED_DEVICE, which names neither the terms nor what to do about them, so the
-// response is remembered here and the alert reads it.
-static std::atomic<int64_t> g_terms_required_ms{0};
-constexpr int64_t kTermsFreshMs = 5 * 60 * 1000;
+// ErrorID MOBILEME_TERMS_OF_SERVICE_UPDATE. Once the terms are accepted the same endpoint answers
+// with the next refusal instead (ICLOUD_UNSUPPORTED_DEVICE), so what the alert says is taken from
+// the last answer the endpoint gave, not from a clock: a terms refusal sets this, and any other
+// answer clears it.
+static std::atomic<bool> g_signin_terms_required{false};
 
 static void answer_anisette_reset(const char* reason, void (^completion)(BOOL, NSError*)) {
   if (!completion) return;
@@ -2052,13 +2052,14 @@ static id hook_aa_resp_init_media(__attribute__((ns_consumed)) id self, SEL _cmd
          rct.UTF8String ?: "none", reasonCode.UTF8String ?: "none", part.UTF8String ?: "none",
          mmeErr.UTF8String ?: "none", rhkeys.UTF8String ?: "none",
          bkeys.UTF8String ?: "none");
-    if (httpSt == 409 && [path hasPrefix:@"/setup/signin/v2/login"]) {
+    if ([path hasPrefix:@"/setup/signin/v2/login"]) {
       id errId = body[@"ErrorID"];
-      if ([errId isKindOfClass:[NSString class]] && [(NSString*)errId length] > 0) {
-        bool terms = [(NSString*)errId isEqualToString:@"MOBILEME_TERMS_OF_SERVICE_UPDATE"];
-        if (terms) g_terms_required_ms.store(monotonic_ms(), std::memory_order_release);
-        logf("signin 409 ErrorID=%s terms=%d", [(NSString*)errId UTF8String], terms ? 1 : 0);
-      }
+      bool named = [errId isKindOfClass:[NSString class]] && [(NSString*)errId length] > 0;
+      bool terms = httpSt == 409 && named &&
+                   [(NSString*)errId isEqualToString:@"MOBILEME_TERMS_OF_SERVICE_UPDATE"];
+      g_signin_terms_required.store(terms, std::memory_order_release);
+      if (named) logf("signin %ld ErrorID=%s terms=%d", httpSt, [(NSString*)errId UTF8String],
+                      terms ? 1 : 0);
     }
   }
   return ret;
@@ -3046,8 +3047,7 @@ static void explain_unsupported_device(UIAlertController* alert) {
   NSString* const code = @"ICLOUD_UNSUPPORTED_DEVICE";
   if (![alert.title containsString:code] && ![alert.message containsString:code]) return;
   bool chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
-  int64_t terms_ms = g_terms_required_ms.load(std::memory_order_acquire);
-  bool terms = terms_ms > 0 && monotonic_ms() - terms_ms < kTermsFreshMs;
+  bool terms = g_signin_terms_required.load(std::memory_order_acquire);
   NSString* title = @"iCloud Refused This Device";
   NSString* body = @"This often happens when an Apple Account has never used iCloud. In a browser, sign in at icloud.com (icloud.com.cn for accounts from mainland China) and accept the iCloud terms, then sign in here again.";
   NSString* titleZh = @"iCloud 拒绝了此设备";
