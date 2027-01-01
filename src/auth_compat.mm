@@ -165,17 +165,27 @@ void logf(const char* fmt, ...) {
                    tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
                    static_cast<int>(tv.tv_usec / 1000), g_proc, getpid(), msg);
   if (n <= 0) return;
-  int fd = open(log_path(), O_WRONLY | O_CREAT | O_APPEND, 0666);
+  // The log is shared by processes that do not run as the same user (akd and installd as root,
+  // Preferences and AppStore as mobile), so the file stays world-writable: a 0644 log created by
+  // one of them would silence the others. What it must not do is follow whatever sits at that
+  // path in the bootstrap's world-writable /tmp, or write into a FIFO or a device node.
+  // O_NONBLOCK keeps a FIFO planted at that path from blocking the caller in open(); it has no
+  // effect on a regular file.
+  const int flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+  int fd = open(log_path(), flags, 0666);
   if (fd >= 0) {
     struct stat st{};
     if (fstat(fd, &st) == 0 && st.st_size >= kLogMaxBytes) {
       close(fd);
       rename(log_path(), log_backup_path());
-      fd = open(log_path(), O_WRONLY | O_CREAT | O_APPEND, 0666);
+      fd = open(log_path(), flags, 0666);
     }
     if (fd >= 0) {
-      fchmod(fd, 0666);
-      (void)write(fd, line, static_cast<size_t>(n));
+      struct stat out{};
+      if (fstat(fd, &out) == 0 && S_ISREG(out.st_mode)) {
+        fchmod(fd, 0666);
+        (void)write(fd, line, static_cast<size_t>(n));
+      }
       close(fd);
     }
   }
