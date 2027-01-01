@@ -7,13 +7,18 @@ name: CI build
 on:
   push:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label to build on"
+        type: string
+        default: macos-15
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
