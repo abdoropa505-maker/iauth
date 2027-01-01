@@ -1,0 +1,77 @@
+name: CI build
+
+# Builds this tree the way build.sh builds it: Xcode's iOS SDK and the cross-compiled
+# dependencies, with no packaging and no release. The repository's own release.yml does the
+# same work and then publishes; this one only answers whether the tree compiles.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select the newest Xcode and report the toolchain
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          echo "Xcode: $(xcodebuild -version | head -n1)"
+          echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "clang: $(xcrun --sdk iphoneos clang --version | head -n1)"
+          echo "cmake: $(command -v cmake >/dev/null && cmake --version | head -n1 || echo none)"
+          echo "ninja: $(command -v ninja >/dev/null && ninja --version || echo none)"
+          echo "swift: $(swift --version 2>/dev/null | head -n1 || echo none)"
+
+      - name: Install cmake and ninja
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+
+      - name: Cache the cross-compiled dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            build/deps
+          key: ci-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fetch_deps.sh', 'build_deps.sh', 'patches/**') }}
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Verify binary architectures
+        run: |
+          PAYLOAD="out/payload"
+          check_arch() {
+            file="$1"
+            want="$2"
+            got="$(lipo -archs "$file")"
+            echo "$file -> $got"
+            if [ "$got" != "$want" ]; then
+              echo "error: expected arch '$want' for $file, got '$got'" >&2
+              exit 1
+            fi
+          }
+          check_arch "$PAYLOAD/usr/libexec/idroid-nacd" "arm64"
+          check_arch "$PAYLOAD/usr/libexec/idroid-fairplayd" "arm64"
+          check_arch "$PAYLOAD/Applications/AppleAuthImporter.app/AppleAuthImporter" "arm64e"
+          check_arch "$PAYLOAD/usr/libexec/idroid-anisetted" "arm64e"
+          check_arch "$PAYLOAD/usr/lib/TweakInject/AuthCompat.dylib" "arm64e"
+          check_arch "$PAYLOAD/usr/libexec/idroid-auth-selftest" "arm64e"
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: iauth-${{ github.ref_name }}-${{ github.sha }}
+          path: out/*.deb
+          if-no-files-found: error
